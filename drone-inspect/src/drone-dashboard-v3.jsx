@@ -105,18 +105,28 @@ function downloadFile(filename, content, mime = 'text/plain') {
   document.body.removeChild(a); URL.revokeObjectURL(url);
 }
 function toCSV(log) {
-  const header = "id,time,type,confidence,latitude,longitude,grid_x,grid_y\n";
-  const rows = log.map(d => `${d.id},${d.timeStr},${d.type},${d.confidence},${d.gps.lat},${d.gps.lon},${d.grid.x.toFixed(2)},${d.grid.y.toFixed(2)}`).join('\n');
+  const header = "id,time,type,confidence,meters_north_of_home,meters_east_of_home,grid_x,grid_y\n";
+  const homeCol = CONFIG.area.cols / 2, homeRow = CONFIG.area.rows / 2;
+  const rows = log.map(d => {
+    const nM = Math.round((homeRow - d.grid.y) * M_PER_ROW);
+    const eM = Math.round((d.grid.x - homeCol) * M_PER_COL);
+    return `${d.id},${d.timeStr},${d.type},${d.confidence},${nM},${eM},${d.grid.x.toFixed(2)},${d.grid.y.toFixed(2)}`;
+  }).join('\n');
   return header + rows;
 }
 function toKML(log, trail) {
-  const detPins = log.map(d => `
+  const homeCol = CONFIG.area.cols / 2, homeRow = CONFIG.area.rows / 2;
+  const detPins = log.map(d => {
+    const nM = Math.round((homeRow - d.grid.y) * M_PER_ROW);
+    const eM = Math.round((d.grid.x - homeCol) * M_PER_COL);
+    return `
     <Placemark>
       <name>${d.type.toUpperCase()} ${d.confidence}%</name>
-      <description>Time: ${d.timeStr}\nID: ${d.id}</description>
+      <description>Time: ${d.timeStr}\nID: ${d.id}\nPosition: ${nM >= 0 ? '+' : ''}${nM}m N, ${eM >= 0 ? '+' : ''}${eM}m E of home</description>
       <styleUrl>#${d.type}Style</styleUrl>
       <Point><coordinates>${d.gps.lon},${d.gps.lat},0</coordinates></Point>
-    </Placemark>`).join('');
+    </Placemark>`;
+  }).join('');
   const trailPath = trail.length > 1 ? `
     <Placemark>
       <name>Flight Track</name>
@@ -131,6 +141,7 @@ function toKML(log, trail) {
 <kml xmlns="http://www.opengis.net/kml/2.2">
 <Document>
   <name>Drone Inspection Report</name>
+  <description>Positions are estimated relative to the takeoff point (no GPS onboard) and plotted on an arbitrary local coordinate frame — not true survey-grade GPS coordinates.</description>
   <Style id="personStyle"><IconStyle><color>ff80de4a</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/grn-circle.png</href></Icon></IconStyle></Style>
   <Style id="crackStyle"><IconStyle><color>ff5571fb</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-circle.png</href></Icon></IconStyle></Style>
   <Style id="trackStyle"><LineStyle><color>ff20b0ff</color><width>2</width></LineStyle></Style>
@@ -267,8 +278,8 @@ export default function Dashboard() {
   const [apiBase] = useState(`http://${CONFIG.ws.host}:${CONFIG.ws.videoPort}`);
   const [injectType, setInjectType] = useState("person");
   const [injectConf, setInjectConf] = useState(88);
-  const [injectLat, setInjectLat] = useState(CONFIG.dummy.startPos.lat.toFixed(4));
-  const [injectLon, setInjectLon] = useState(CONFIG.dummy.startPos.lon.toFixed(4));
+  const [injectNorth, setInjectNorth] = useState("10");
+  const [injectEast, setInjectEast] = useState("10");
 
   const mapCanvasRef = useRef(null);
   const wsRef = useRef(null);
@@ -582,17 +593,18 @@ export default function Dashboard() {
         ctx.beginPath(); ctx.moveTo(0, j * ch + oy); ctx.lineTo(W, j * ch + oy); ctx.stroke();
       }
 
-      // Fixed lat/lon axis labels (only in north-up mode)
+      // Axis labels — distance from home, in metres (no GPS shown)
       if (!follow) {
         ctx.fillStyle = T.phosphor + "6c";
         ctx.font = "500 8px 'JetBrains Mono', monospace";
+        const homeCol = cols / 2, homeRow = rows / 2;
         for (let i = 0; i <= cols; i += 4) {
-          const lon = CONFIG.area.lonMin + (i / cols) * (CONFIG.area.lonMax - CONFIG.area.lonMin);
-          ctx.fillText(lon.toFixed(3), i * cw + 3, H - 4);
+          const eastM = Math.round((i - homeCol) * M_PER_COL);
+          ctx.fillText(`${eastM >= 0 ? '+' : ''}${eastM}m`, i * cw + 3, H - 4);
         }
         for (let j = 0; j <= rows; j += 3) {
-          const lat = CONFIG.area.latMax - (j / rows) * (CONFIG.area.latMax - CONFIG.area.latMin);
-          ctx.fillText(lat.toFixed(3), 3, j * ch + 10);
+          const northM = Math.round((homeRow - j) * M_PER_ROW);
+          ctx.fillText(`${northM >= 0 ? '+' : ''}${northM}m`, 3, j * ch + 10);
         }
       }
 
@@ -712,11 +724,13 @@ export default function Dashboard() {
       ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(5, 6); ctx.lineTo(0, 3.2); ctx.lineTo(-5, 6); ctx.closePath(); ctx.fill();
       ctx.restore();
 
-      // Position readout
-      const gps = gridToGps(drone.x, drone.y);
+      // Position readout — metres from home, not GPS
+      const homeColR = cols / 2, homeRowR = rows / 2;
+      const northMR = Math.round((homeRowR - drone.y) * M_PER_ROW);
+      const eastMR = Math.round((drone.x - homeColR) * M_PER_COL);
       ctx.fillStyle = T.phosphor;
       ctx.font = "600 10px 'JetBrains Mono', monospace";
-      ctx.fillText(`${gps.lat.toFixed(4)}N  ${gps.lon.toFixed(4)}E`, 6, 13);
+      ctx.fillText(`${northMR >= 0 ? '+' : ''}${northMR}m N  ${eastMR >= 0 ? '+' : ''}${eastMR}m E  ·  from home`, 6, 13);
 
       requestAnimationFrame(paint);
     };
@@ -769,7 +783,12 @@ export default function Dashboard() {
         <td>${d.timeStr}</td>
         <td style="color:${d.type === 'person' ? T.person : T.crack}"><b>${d.type.toUpperCase()}</b></td>
         <td>${d.confidence}%</td>
-        <td>${d.gps.lat.toFixed(5)}, ${d.gps.lon.toFixed(5)}</td>
+        <td>${(() => {
+          const homeCol = cols / 2, homeRow = rows / 2;
+          const nM = Math.round((homeRow - d.grid.y) * M_PER_ROW);
+          const eM = Math.round((d.grid.x - homeCol) * M_PER_COL);
+          return `${nM >= 0 ? '+' : ''}${nM}m N, ${eM >= 0 ? '+' : ''}${eM}m E`;
+        })()}</td>
         <td>${d.snapshot ? `<img src="${apiBase}/snapshot/${d.snapshot}" style="width:80px;height:50px;object-fit:cover"/>` : ''}</td>
       </tr>`).join('');
     win.document.write(`
@@ -913,7 +932,12 @@ export default function Dashboard() {
           <Readout T={T} label="Speed" value={(telemetry.speed ?? 0).toFixed(1)} unit="m/s" />
           <HeadingGauge T={T} deg={telemetry.heading || 0} />
           <BatteryGauge T={T} pct={telemetry.bat} minutesLeft={telemetry.minutes_remaining} />
-          <Readout T={T} wide label="Position" value={`${telemetry.lat.toFixed(4)} ${telemetry.lon.toFixed(4)}`} tone={T.text} />
+          <Readout T={T} wide label="From home" value={(() => {
+            const homeCol = cols / 2, homeRow = rows / 2;
+            const northM = Math.round((homeRow - droneGrid.y) * M_PER_ROW);
+            const eastM = Math.round((droneGrid.x - homeCol) * M_PER_COL);
+            return `${northM >= 0 ? '+' : ''}${northM}m N  ${eastM >= 0 ? '+' : ''}${eastM}m E`;
+          })()} tone={T.text} />
           {weather && (
             <div className="di-wx" title={`${weather.conditions} · Wind from ${weather.wind_direction}°`}>
               <span>WIND</span><b>{weather.wind_speed}<span style={{fontSize:8}}>m/s</span></b>
@@ -1069,7 +1093,7 @@ export default function Dashboard() {
             <div className="di-table-wrap">
               <table className="di-table">
                 <thead>
-                  <tr><th>Time</th><th>Snap</th><th>Type</th><th>Conf</th><th>Position</th><th>Cell</th><th>ID</th></tr>
+                  <tr><th>Time</th><th>Snap</th><th>Type</th><th>Conf</th><th>From home</th><th>Cell</th><th>ID</th></tr>
                 </thead>
                 <tbody>
                   {filteredLog.length === 0 ? (
@@ -1092,7 +1116,12 @@ export default function Dashboard() {
                         <td style={{ color: d.confidence > 85 ? T.person : d.confidence > 70 ? T.phosphor : T.crack }}>
                           {d.confidence}%
                         </td>
-                        <td>{d.gps.lat.toFixed(4)}, {d.gps.lon.toFixed(4)}</td>
+                        <td>{(() => {
+                          const homeCol = cols / 2, homeRow = rows / 2;
+                          const nM = Math.round((homeRow - d.grid.y) * M_PER_ROW);
+                          const eM = Math.round((d.grid.x - homeCol) * M_PER_COL);
+                          return `${nM >= 0 ? '+' : ''}${nM}m N, ${eM >= 0 ? '+' : ''}${eM}m E`;
+                        })()}</td>
                         <td>{d.grid.x.toFixed(1)} / {d.grid.y.toFixed(1)}</td>
                         <td style={{ color: T.textFaint }}>{d.id}</td>
                       </tr>
@@ -1121,12 +1150,24 @@ export default function Dashboard() {
                   style={{ width: '100%', borderRadius: 3, border: `1px solid ${T.rule}` }} />
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 14 }}>
                   <div>
-                    <div style={{ fontSize: 9, color: T.textFaint, letterSpacing: '.15em', textTransform: 'uppercase' }}>Latitude</div>
-                    <div style={{ fontFamily: "'Saira Condensed',sans-serif", fontSize: 16 }}>{selectedContact.gps.lat.toFixed(6)}</div>
+                    <div style={{ fontSize: 9, color: T.textFaint, letterSpacing: '.15em', textTransform: 'uppercase' }}>North of home</div>
+                    <div style={{ fontFamily: "'Saira Condensed',sans-serif", fontSize: 16 }}>
+                      {(() => {
+                        const homeRow = rows / 2;
+                        const nM = Math.round((homeRow - selectedContact.grid.y) * M_PER_ROW);
+                        return `${nM >= 0 ? '+' : ''}${nM} m`;
+                      })()}
+                    </div>
                   </div>
                   <div>
-                    <div style={{ fontSize: 9, color: T.textFaint, letterSpacing: '.15em', textTransform: 'uppercase' }}>Longitude</div>
-                    <div style={{ fontFamily: "'Saira Condensed',sans-serif", fontSize: 16 }}>{selectedContact.gps.lon.toFixed(6)}</div>
+                    <div style={{ fontSize: 9, color: T.textFaint, letterSpacing: '.15em', textTransform: 'uppercase' }}>East of home</div>
+                    <div style={{ fontFamily: "'Saira Condensed',sans-serif", fontSize: 16 }}>
+                      {(() => {
+                        const homeCol = cols / 2;
+                        const eM = Math.round((selectedContact.grid.x - homeCol) * M_PER_COL);
+                        return `${eM >= 0 ? '+' : ''}${eM} m`;
+                      })()}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1240,16 +1281,21 @@ export default function Dashboard() {
               </span>
             </div>
             <div className="di-field">
-              <label htmlFor="la">Latitude</label>
-              <input id="la" className="di-input" value={injectLat} onChange={e => setInjectLat(e.target.value)} />
+              <label htmlFor="la">North of home (m)</label>
+              <input id="la" className="di-input" value={injectNorth} onChange={e => setInjectNorth(e.target.value)} />
             </div>
             <div className="di-field">
-              <label htmlFor="lo">Longitude</label>
-              <input id="lo" className="di-input" value={injectLon} onChange={e => setInjectLon(e.target.value)} />
+              <label htmlFor="lo">East of home (m)</label>
+              <input id="lo" className="di-input" value={injectEast} onChange={e => setInjectEast(e.target.value)} />
             </div>
             <button className="di-submit"
-              onClick={() => injectDetection({ type: injectType, confidence: injectConf,
-                gps: { lat: parseFloat(injectLat), lon: parseFloat(injectLon) } })}>
+              onClick={() => {
+                const homeCol = cols / 2, homeRow = rows / 2;
+                const gx = homeCol + (parseFloat(injectEast) || 0) / M_PER_COL;
+                const gy = homeRow - (parseFloat(injectNorth) || 0) / M_PER_ROW;
+                const gps = gridToGps(gx, gy);
+                injectDetection({ type: injectType, confidence: injectConf, gps, grid: { x: gx, y: gy } });
+              }}>
               Place contact
             </button>
           </div>
